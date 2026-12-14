@@ -325,3 +325,22 @@ PLAN DE INTEGRACION HD9BAsensor → lilyorugabasz
    en lugar del envio mesh original.
 6. Verificar prioridades: la tarea BT puede subir a prioridad 2
    si el parser pierde paquetes con UI muy cargada.
+
+
+==========================================================================
+OBJETIVOS GENERALES (aplican a todos los programas)
+==========================================================================
+Detalle: C:\Users\rodri\Documents\ObsidianVault\NeuroProjects\03_Conceptos\Objetivos Generales.md
+
+- Entrenamiento mental (mindfulness, meditacion) con neurofeedback y robotica.
+- Juego con puntos, estadisticas y dificultad progresiva: empieza facil,
+  no muy dificil ni muy facil, y premia las progresiones.
+- Registro por cliente: nombre, fechas, disclaimers, advertencias; cada sesion
+  con fecha/codigo, duracion, logros, descripcion, graficas, indices,
+  valoracion y comparativos relativos y absolutos con sesiones anteriores.
+- Interfaz grafica (T-Watch/ESP32, Raspberry Pi por HDMI, Nextion) e
+  informes PDF para el cliente.
+- Meta final: campeonatos de mindfulness con los robots (mini sumo, slot car,
+  crawler 4x4), individual y entre dos o mas personas.
+- Las recomendaciones pendientes estan en 06_Ideas\Recomendaciones Objetivos
+  Generales.md: no implementarlas sin que Rodrigo las apruebe.

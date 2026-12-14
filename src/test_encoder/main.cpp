@@ -7,8 +7,8 @@
  * Uso (Serial Monitor 115200, robot levantado):
  *   1. Marca un punto en la polea y alinealo con una referencia.
  *   2. Envia 's' para arrancar.
- *   3. Cuenta 10 vueltas y envia 's' otra vez cuando la marca vuelva.
- *   4. Pulsos por vuelta = total / 10.
+ *   3. Envia 's' otra vez cuando la marca complete 1 vuelta.
+ *   4. Pulsos por vuelta = total.
  */
 
 #define PIN_PWM    2   // AENBL
@@ -45,12 +45,12 @@ void loop() {
     if (girando) {
       pulsos = 0;
       ledcWrite(PWM_CANAL, PWM_PRUEBA);
-      Serial.println("Girando. Cuenta 10 vueltas y envia 's'.");
+      Serial.println("Girando. Envia 's' al completar 1 vuelta.");
     } else {
       ledcWrite(PWM_CANAL, 0);
       delay(200);  // deja que el motor se detenga
-      Serial.printf("Total: %lu  ->  %.1f pulsos por vuelta (si fueron 10)\n",
-                    (unsigned long)pulsos, pulsos / 10.0);
+      Serial.printf("Total: %lu pulsos en 1 vuelta\n",
+                    (unsigned long)pulsos);
     }
   }
 
