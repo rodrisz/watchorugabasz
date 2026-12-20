@@ -2,7 +2,7 @@
 
 /*
  * test_encoder — cuenta los pulsos por vuelta de polea del GA12-N20.
- * XIAO ESP32-C3 + DRV8835 (PHASE/ENABLE), solo motor izquierdo.
+ * XIAO ESP32-C3 + DRV8835 (PHASE/ENABLE), solo motor derecho.
  *
  * Uso (Serial Monitor 115200, robot levantado):
  *   1. Marca un punto en la polea y alinealo con una referencia.
@@ -13,10 +13,11 @@
 
 #define PIN_PWM    2   // AENBL
 #define PIN_PHASE  3   // APHASE
-#define PIN_HALL   6   // fase A (cable amarillo)
+#define PIN_HALL   6   // senal del encoder (cable verde)
 
 #define PWM_CANAL  0
-#define PWM_PRUEBA 120  // maximo permitido: 182
+//#define PWM_PRUEBA 120  // maximo permitido: 182
+#define PWM_PRUEBA 35  // maximo permitido: 182
 
 volatile uint32_t pulsos = 0;
 bool girando = false;
