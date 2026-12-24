@@ -27,7 +27,7 @@
 #define CANAL_IZQ  1
 
 //#define PWM_PRUEBA 120  // maximo permitido: 182
-#define PWM_PRUEBA 40  // maximo permitido: 182
+#define PWM_PRUEBA 60  // maximo permitido: 182
 
 struct Motor {
   const char* nombre;
