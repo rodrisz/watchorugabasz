@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Adafruit_NeoPixel.h>
 
 /*
  * test_encoder — cuenta los pulsos por vuelta de polea del GA12-N20.
@@ -12,9 +13,13 @@
  *   4. Envia 's' otra vez cuando la marca complete 1 vuelta.
  *   5. Pulsos por vuelta = total.
  *
- * Buzzer activo (GPIO21 = D6, via modulo MOSFET doble 15A, entrada TRIG/PWM):
+ * Buzzer activo (GPIO21 = D6, modulo YL-44 a 3V3, pin I/O):
  *   Envia 'b' con el motor detenido: suenan los 5 patrones
  *   (corto, doble, triple, largo, especial).
+ *
+ * 16 LEDs WS2812B (GPIO20 = D7, alimentados con 5 V del buck):
+ *   Envia 'l' con el motor detenido: recorrido LED por LED,
+ *   rojo, verde, azul, blanco, arcoiris y apagado.
  */
 
 // Motor derecho: canal A del DRV8835
@@ -27,10 +32,17 @@
 #define IZQ_PHASE  5   // BPHASE (D3)
 #define IZQ_HALL   7   // D5: senal del encoder (cable verde, via LV2)
 
-// Buzzer activo (con modulo MOSFET: HIGH = suena)
+// Buzzer activo YL-44 (transistor PNP S8550: LOW = suena)
 #define BUZZER      21  // D6
-#define BUZZER_ON   HIGH  // LOW si es un modulo de logica invertida
+#define BUZZER_ON   LOW
 #define BUZZER_OFF  (!BUZZER_ON)
+
+// Tira WS2812B
+#define LEDS_PIN    20  // D7
+#define NUM_LEDS    16
+#define BRILLO      40  // de 255 (limita la corriente)
+
+Adafruit_NeoPixel tira(NUM_LEDS, LEDS_PIN, NEO_GRB + NEO_KHZ800);
 
 #define CANAL_DER  0
 #define CANAL_IZQ  1
@@ -93,6 +105,42 @@ void probarBuzzer() {
   Serial.println("Fin de la prueba del buzzer.");
 }
 
+void llenar(const char* nombre, uint32_t color) {
+  Serial.printf("LEDs: %s\n", nombre);
+  tira.fill(color);
+  tira.show();
+  delay(1000);
+}
+
+void probarLeds() {
+  Serial.println("LEDs: recorrido del 1 al 16");
+  for (int i = 0; i < NUM_LEDS; i++) {
+    tira.clear();
+    tira.setPixelColor(i, tira.Color(0, 0, 255));
+    tira.show();
+    Serial.printf("  LED %d\n", i + 1);
+    delay(300);
+  }
+
+  llenar("rojo",   tira.Color(255, 0, 0));
+  llenar("verde",  tira.Color(0, 255, 0));
+  llenar("azul",   tira.Color(0, 0, 255));
+  llenar("blanco", tira.Color(255, 255, 255));
+
+  Serial.println("LEDs: arcoiris");
+  for (uint32_t giro = 0; giro < 3 * 65536UL; giro += 1024) {
+    for (int i = 0; i < NUM_LEDS; i++) {
+      tira.setPixelColor(i, tira.ColorHSV(giro + i * 65536UL / NUM_LEDS));
+    }
+    tira.show();
+    delay(20);
+  }
+
+  tira.clear();
+  tira.show();
+  Serial.println("Fin de la prueba de los LEDs.");
+}
+
 void iniciarMotor(const Motor& m, void (*isr)()) {
   ledcSetup(m.canal, 20000, 8);
   ledcAttachPin(m.pwm, m.canal);
@@ -109,11 +157,15 @@ void setup() {
   digitalWrite(BUZZER, BUZZER_OFF);
   pinMode(BUZZER, OUTPUT);
 
+  tira.begin();
+  tira.setBrightness(BRILLO);
+  tira.show();  // apaga la tira
+
   iniciarMotor(MOTOR_DER, contarPulsoDer);
   iniciarMotor(MOTOR_IZQ, contarPulsoIzq);
 
   Serial.begin(115200);
-  Serial.printf("Motor activo: %s. Envia 'd' o 'i' para cambiar, 's' para arrancar, 'b' para probar el buzzer.\n",
+  Serial.printf("Motor activo: %s. Envia 'd' o 'i' para cambiar, 's' para arrancar, 'b' para probar el buzzer, 'l' para probar los LEDs.\n",
                 activo->nombre);
 }
 
@@ -133,6 +185,12 @@ void loop() {
         Serial.println("Detén el motor con 's' antes de probar el buzzer.");
       } else {
         probarBuzzer();
+      }
+    } else if (c == 'l') {
+      if (girando) {
+        Serial.println("Detén el motor con 's' antes de probar los LEDs.");
+      } else {
+        probarLeds();
       }
     } else if (c == 's') {
       girando = !girando;
