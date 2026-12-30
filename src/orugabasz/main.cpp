@@ -25,6 +25,16 @@
 #define BRILLO      40  // de 255 (limita la corriente)
 #define PASO_MS     30  // retardo entre LEDs al encender
 
+// Distribucion en el techo (vista desde atras del robot, mirando al frente):
+//   delante: 0 (esquina izquierda) -> 7 (esquina derecha)
+//   atras:   8 (esquina derecha)   -> 15 (esquina izquierda)
+
+// Respiracion: 4 LEDs centrales de atras (mismo ritmo que el Crawler)
+#define RESP_PRIMERO   10
+#define RESP_CANTIDAD  4
+#define RESP_MS        30
+#define RESP_PASO      5
+
 Adafruit_NeoPixel tira(NUM_LEDS, LEDS_PIN, NEO_GRB + NEO_KHZ800);
 
 // Comandos que llegan desde el T-Watch
@@ -167,6 +177,28 @@ void actualizarTira(bool encendida) {
   }
 }
 
+// Sube y baja el brillo azul sin usar delay
+void efectoRespiracion() {
+  static uint32_t ultimo = 0;
+  static int brillo = 0;
+  static int paso = RESP_PASO;
+
+  if (millis() - ultimo < RESP_MS) return;
+  ultimo = millis();
+
+  brillo += paso;
+  if (brillo >= 255) {
+    brillo = 255;
+    paso = -RESP_PASO;
+  } else if (brillo <= 0) {
+    brillo = 0;
+    paso = RESP_PASO;
+  }
+
+  tira.fill(tira.Color(0, 0, brillo), RESP_PRIMERO, RESP_CANTIDAD);
+  tira.show();
+}
+
 void loop() {
   static uint8_t estadoTira = 0;
   uint8_t estado = estadoLedActual;
@@ -174,5 +206,6 @@ void loop() {
     estadoTira = estado;
     actualizarTira(estado);
   }
+  if (estadoTira) efectoRespiracion();
   delay(10);
 }
