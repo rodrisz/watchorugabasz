@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
+#include <Adafruit_NeoPixel.h>
 
 /*
  * orugabasz — XIAO ESP32-C3 (Seeed Studio)
@@ -8,7 +9,7 @@
  *
  * Comunicacion BIDIRECCIONAL via ESP-NOW con el T-Watch.
  *   - Recibe comando del T-Watch (ON/OFF)
- *   - Controla el LED integrado
+ *   - Controla el LED integrado y la tira de 16 LEDs WS2812B
  *   - Responde con ACK al T-Watch confirmando accion
  *
  * Al arrancar imprime su MAC address por Serial. Copia esa MAC
@@ -17,6 +18,14 @@
 
 // LED integrado del XIAO ESP32-C3 en GPIO10 (activo BAJO)
 #define LED_PIN 10
+
+// Tira WS2812B (datos en D7, alimentada con 5 V del buck)
+#define LEDS_PIN    20
+#define NUM_LEDS    16
+#define BRILLO      40  // de 255 (limita la corriente)
+#define PASO_MS     30  // retardo entre LEDs al encender
+
+Adafruit_NeoPixel tira(NUM_LEDS, LEDS_PIN, NEO_GRB + NEO_KHZ800);
 
 // Comandos que llegan desde el T-Watch
 #define CMD_LED_ON  1
@@ -43,7 +52,7 @@ RespuestaOruga respuesta;
 
 uint8_t macTwatch[6];
 bool peerTwatchAnadido = false;
-uint8_t estadoLedActual = 0;
+volatile uint8_t estadoLedActual = 0;  // lo escribe ESP-NOW, lo lee loop()
 
 void anadirPeerTwatch(const uint8_t *mac) {
   if (peerTwatchAnadido) return;
@@ -120,6 +129,10 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);  // apagado al inicio
 
+  tira.begin();
+  tira.setBrightness(BRILLO);
+  tira.show();  // apaga la tira
+
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
 
@@ -140,6 +153,26 @@ void setup() {
   Serial.println("ESP-NOW listo. Bidireccional. Esperando comandos...");
 }
 
+// La tira se actualiza aqui y no en onDataRecv, para no frenar ESP-NOW
+void actualizarTira(bool encendida) {
+  if (!encendida) {
+    tira.clear();
+    tira.show();
+    return;
+  }
+  for (int i = 0; i < NUM_LEDS; i++) {
+    tira.setPixelColor(i, tira.Color(0, 255, 0));
+    tira.show();
+    delay(PASO_MS);
+  }
+}
+
 void loop() {
-  delay(1000);
+  static uint8_t estadoTira = 0;
+  uint8_t estado = estadoLedActual;
+  if (estado != estadoTira) {
+    estadoTira = estado;
+    actualizarTira(estado);
+  }
+  delay(10);
 }
