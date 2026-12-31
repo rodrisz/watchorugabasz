@@ -62,7 +62,7 @@ typedef struct __attribute__((packed)) {
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
 Arduino_GFX *gfx = new Arduino_CO5300(
-    bus, LCD_RESET, 0 /* rotacion */, LCD_WIDTH, LCD_HEIGHT,
+    bus, LCD_RESET, 0 /* rotacion */, false /* ips */, LCD_WIDTH, LCD_HEIGHT,
     22 /* desfase de columna */, 0, 0, 0);
 
 const int BTN_W = 300;
