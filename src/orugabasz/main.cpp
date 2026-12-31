@@ -19,6 +19,15 @@
 // LED integrado del XIAO ESP32-C3 en GPIO10 (activo BAJO)
 #define LED_PIN 10
 
+// Motores (DRV8835 PHASE/ENABLE): se dejan en bajo para que no se muevan
+#define DER_PWM     2   // D0 -> AENBL
+#define DER_PHASE   3   // D1 -> APHASE
+#define IZQ_PWM     4   // D2 -> BENBL
+#define IZQ_PHASE   5   // D3 -> BPHASE
+
+// Buzzer en D6, activo en bajo
+#define BUZZER      21
+
 // Tira WS2812B (datos en D7, alimentada con 5 V del buck)
 #define LEDS_PIN    20
 #define NUM_LEDS    16
@@ -133,6 +142,15 @@ void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
 }
 
 void setup() {
+  // Lo primero: motores parados y buzzer callado
+  const uint8_t pinesMotor[] = {DER_PWM, DER_PHASE, IZQ_PWM, IZQ_PHASE};
+  for (uint8_t pin : pinesMotor) {
+    digitalWrite(pin, LOW);
+    pinMode(pin, OUTPUT);
+  }
+  digitalWrite(BUZZER, HIGH);
+  pinMode(BUZZER, OUTPUT);
+
   Serial.begin(115200);
   delay(500);
 
