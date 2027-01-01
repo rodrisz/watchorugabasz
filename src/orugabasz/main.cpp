@@ -9,15 +9,12 @@
  *
  * Comunicacion BIDIRECCIONAL via ESP-NOW con el T-Watch.
  *   - Recibe comando del T-Watch (ON/OFF)
- *   - Controla el LED integrado y la tira de 16 LEDs WS2812B
+ *   - Controla la tira de 16 LEDs WS2812B
  *   - Responde con ACK al T-Watch confirmando accion
  *
  * Al arrancar imprime su MAC address por Serial. Copia esa MAC
  * y pegala en lilyorugabasz/main.cpp en el array xiaoMac[].
  */
-
-// LED integrado del XIAO ESP32-C3 en GPIO10 (activo BAJO)
-#define LED_PIN 10
 
 // Motores (DRV8835 PHASE/ENABLE): se dejan en bajo para que no se muevan
 #define DER_PWM     2   // D0 -> AENBL
@@ -112,11 +109,9 @@ void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
   // Ejecutar accion
   uint8_t ackStatus = ACK_OK;
   if (mensajeRecibido.comando == CMD_LED_ON) {
-    digitalWrite(LED_PIN, LOW);
     estadoLedActual = 1;
     Serial.println("LED ON");
   } else if (mensajeRecibido.comando == CMD_LED_OFF) {
-    digitalWrite(LED_PIN, HIGH);
     estadoLedActual = 0;
     Serial.println("LED OFF");
   } else {
@@ -153,9 +148,6 @@ void setup() {
 
   Serial.begin(115200);
   delay(500);
-
-  pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, HIGH);  // apagado al inicio
 
   tira.begin();
   tira.setBrightness(BRILLO);
