@@ -1,221 +1,217 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
-#include <Adafruit_NeoPixel.h>
+#include <esp_wifi.h>
+#include <Preferences.h>
+#include "movimiento.h"
+#include "luces.h"
+#include "sonido.h"
 
 /*
- * orugabasz — XIAO ESP32-C3 (Seeed Studio)
- * FCC ID: Z4T-XIAOESP32C3
+ * orugabasz — XIAO ESP32-C3, MAC A0:76:4E:44:E8:80
  *
- * Comunicacion BIDIRECCIONAL via ESP-NOW con el T-Watch.
- *   - Recibe comando del T-Watch (ON/OFF)
- *   - Controla la tira de 16 LEDs WS2812B
- *   - Responde con ACK al T-Watch confirmando accion
+ * Hace lo que hacia 02_crawler: recibe del reloj (Amoleds3orugabasz) las
+ * ordenes 0..7 del Maszter y los codigos de etapa para las luces, se mueve la
+ * distancia elegida contando pulsos, suena y avisa cuando termina.
  *
- * Al arrancar imprime su MAC address por Serial. Copia esa MAC
- * y pegala en lilyorugabasz/main.cpp en el array xiaoMac[].
+ *   crawler                      orugabasz
+ *   servos                       diferencia entre las dos orugas
+ *   7 o 3 pulsos (10 / 4.3 cm)   10 o 5 cm
+ *   servo a 35 o 17 grados       curva de 60 o 30 grados
  */
 
-// Motores (DRV8835 PHASE/ENABLE): se dejan en bajo para que no se muevan
-#define DER_PWM     2   // D0 -> AENBL
-#define DER_PHASE   3   // D1 -> APHASE
-#define IZQ_PWM     4   // D2 -> BENBL
-#define IZQ_PHASE   5   // D3 -> BPHASE
+uint8_t macReloj[6] = { 0x3C, 0xDC, 0x75, 0x6F, 0xC8, 0xB8 };
 
-// Buzzer en D6, activo en bajo
-#define BUZZER      21
+#define CANAL          1
+#define AVANCE_LARGO   10   // cm
+#define AVANCE_CORTO   5
+#define GIRO_GRANDE    60   // grados
+#define GIRO_PEQUENO   30
+#define INVERTIDOS     0    // de fabrica: ninguna (comprobado en el robot 2027-01-02)
+#define PRUEBA_MM      20   // recorrido al probar una sola oruga
+#define PULSOS_POR_MM  18.94f  // 2083 pulsos por vuelta, polea de 35 mm
 
-// Tira WS2812B (datos en D7, alimentada con 5 V del buck)
-#define LEDS_PIN    20
-#define NUM_LEDS    16
-#define BRILLO      40  // de 255 (limita la corriente)
-#define PASO_MS     30  // retardo entre LEDs al encender
+// Motores (DRV8835 PHASE/ENABLE) y encoders, en el orden de Lado: IZQ, DER
+const uint8_t PIN_PWM[2]   = { 4, 2 };   // D2 BENBL, D0 AENBL
+const uint8_t PIN_PHASE[2] = { 5, 3 };   // D3 BPHASE, D1 APHASE
+const uint8_t PIN_HALL[2]  = { 7, 6 };   // D5, D4
 
-// Distribucion en el techo (vista desde atras del robot, mirando al frente):
-//   delante: 0 (esquina izquierda) -> 7 (esquina derecha)
-//   atras:   8 (esquina derecha)   -> 15 (esquina izquierda)
+Movimiento mov;
+Luces luces;
+Sonido sonido;
+Preferences memoria;
+QueueHandle_t ordenes;
 
-// Respiracion: 4 LEDs centrales de atras (mismo ritmo que el Crawler)
-#define RESP_PRIMERO   10
-#define RESP_CANTIDAD  4
-#define RESP_MS        30
-#define RESP_PASO      5
+uint8_t avanceCm = AVANCE_LARGO, giroGrados = GIRO_GRANDE;
+uint8_t invertidos = INVERTIDOS;        // bit 0 izquierda, bit 1 derecha
+uint32_t ultimaSeq = 0;
+volatile uint32_t pulsos[2] = { 0, 0 };
 
-Adafruit_NeoPixel tira(NUM_LEDS, LEDS_PIN, NEO_GRB + NEO_KHZ800);
+void IRAM_ATTR pulsoIzq() { pulsos[IZQ]++; }
+void IRAM_ATTR pulsoDer() { pulsos[DER]++; }
 
-// Comandos que llegan desde el T-Watch
-#define CMD_LED_ON  1
-#define CMD_LED_OFF 0
+// ── Motores ─────────────────────────────────────────────────────────────────
 
-// Tipos de respuesta que enviamos al T-Watch
-#define ACK_OK       1
-#define ACK_ERROR    0
-
-typedef struct __attribute__((packed)) {
-  uint8_t comando;
-  uint32_t contador;
-} MensajeOruga;
-
-typedef struct __attribute__((packed)) {
-  uint8_t ack;           // ACK_OK / ACK_ERROR
-  uint8_t comandoEco;    // repetimos el comando recibido
-  uint32_t contadorEco;  // repetimos el contador
-  uint8_t estadoLed;     // 1 = encendido, 0 = apagado
-} RespuestaOruga;
-
-MensajeOruga mensajeRecibido;
-RespuestaOruga respuesta;
-
-uint8_t macTwatch[6];
-bool peerTwatchAnadido = false;
-volatile uint8_t estadoLedActual = 0;  // lo escribe ESP-NOW, lo lee loop()
-
-void anadirPeerTwatch(const uint8_t *mac) {
-  if (peerTwatchAnadido) return;
-
-  memcpy(macTwatch, mac, 6);
-
-  esp_now_peer_info_t peer = {};
-  memcpy(peer.peer_addr, macTwatch, 6);
-  peer.channel = 0;
-  peer.encrypt = false;
-
-  if (esp_now_add_peer(&peer) == ESP_OK) {
-    peerTwatchAnadido = true;
-    Serial.printf("Peer T-Watch anadido: %02X:%02X:%02X:%02X:%02X:%02X\n",
-                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  } else {
-    Serial.println("Error anadiendo peer T-Watch");
+void aplicarMotores() {
+  for (int i = 0; i < 2; i++) {
+    bool invertido = invertidos & (1 << i);
+    digitalWrite(PIN_PHASE[i], mov.atras[i] != invertido);
+    ledcWrite(i, (uint32_t)mov.pwm[i]);
   }
 }
 
-void onDataSent(const uint8_t *mac, esp_now_send_status_t status) {
-  Serial.printf("ACK enviado -> %s\n",
-                status == ESP_NOW_SEND_SUCCESS ? "OK" : "FALLO");
+void mover(float izq, float der) {
+  pulsos[IZQ] = pulsos[DER] = 0;
+  mov.iniciar(izq, der, millis());
 }
 
-void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
-  if (len != sizeof(MensajeOruga)) {
-    Serial.printf("Tamano inesperado: %d bytes\n", len);
+void actualizarMotores() {
+  static uint32_t ultimo = 0;
+  if (mov.estado != R_MOVIENDO || millis() - ultimo < 20) return;
+  ultimo = millis();
+  mov.paso(pulsos[IZQ] / PULSOS_POR_MM, pulsos[DER] / PULSOS_POR_MM, millis());
+  aplicarMotores();
+  if (mov.estado == R_MOVIENDO) return;
+  sonido.tocar(mov.estado == R_QUIETO ? S_LARGO : S_ESPECIAL);
+  Serial.printf("Fin: estado=%u izq=%lu der=%lu pulsos\n", mov.estado,
+                (unsigned long)pulsos[IZQ], (unsigned long)pulsos[DER]);
+}
+
+// ── Mensajes ────────────────────────────────────────────────────────────────
+
+void alRecibir(const uint8_t *mac, const uint8_t *datos, int len) {
+  if (len != sizeof(MsgOrden) || memcmp(mac, macReloj, 6) != 0) return;
+  MsgOrden m;
+  memcpy(&m, datos, sizeof(m));
+  if (m.marca == MARCA_ORDEN && m.version == VERSION_ORUGA) xQueueSend(ordenes, &m, 0);
+}
+
+void enviarEstado() {
+  MsgEstado e = {};
+  e.marca = MARCA_ESTADO;
+  e.version = VERSION_ORUGA;
+  e.eco = ultimaSeq;
+  e.estado = mov.estado;
+  e.avanceCm = avanceCm;
+  e.giroGrados = giroGrados;
+  e.invertidos = invertidos;
+  e.pulsosIzq = pulsos[IZQ];
+  e.pulsosDer = pulsos[DER];
+  esp_now_send(macReloj, (uint8_t *)&e, sizeof(e));
+}
+
+void invertir(Lado lado) {
+  invertidos ^= 1 << lado;
+  memoria.putUChar("invertidos", invertidos);
+  sonido.tocar(S_DOBLE);
+}
+
+void ejecutar(uint8_t orden) {
+  if (orden == O_NADA) return;
+  Serial.printf("Orden %u\n", orden);
+  if (orden == O_PARAR) {
+    mov.parar();
+    aplicarMotores();
     return;
   }
+  if (mov.estado == R_MOVIENDO) return;  // en marcha solo se atiende PARAR
 
-  memcpy(&mensajeRecibido, data, sizeof(mensajeRecibido));
-
-  Serial.printf("Recibido desde %02X:%02X:%02X:%02X:%02X:%02X — cmd=%u #%lu\n",
-                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                mensajeRecibido.comando, (unsigned long)mensajeRecibido.contador);
-
-  // Ejecutar accion
-  uint8_t ackStatus = ACK_OK;
-  if (mensajeRecibido.comando == CMD_LED_ON) {
-    estadoLedActual = 1;
-    Serial.println("LED ON");
-  } else if (mensajeRecibido.comando == CMD_LED_OFF) {
-    estadoLedActual = 0;
-    Serial.println("LED OFF");
-  } else {
-    ackStatus = ACK_ERROR;
-    Serial.println("Comando desconocido");
+  float izq, der;
+  switch (orden) {
+    case O_GRADOS:
+      giroGrados = giroGrados == GIRO_GRANDE ? GIRO_PEQUENO : GIRO_GRANDE;
+      sonido.tocar(S_DOBLE);
+      break;
+    case O_DISTANCIA:
+      avanceCm = avanceCm == AVANCE_LARGO ? AVANCE_CORTO : AVANCE_LARGO;
+      sonido.tocar(S_TRIPLE);
+      break;
+    case O_PROBAR_IZQ:   mover(PRUEBA_MM, 0); break;
+    case O_PROBAR_DER:   mover(0, PRUEBA_MM); break;
+    case O_INVERTIR_IZQ: invertir(IZQ); break;
+    case O_INVERTIR_DER: invertir(DER); break;
+    default:
+      if (!distancias(orden, avanceCm * 10.0f, giroGrados, izq, der)) return;
+      sonido.tocar(S_CORTO);
+      mover(izq, der);
   }
+  luces.ajustes(avanceCm == AVANCE_LARGO, giroGrados == GIRO_GRANDE);
+}
 
-  // Aprender MAC del T-Watch si aun no la tenemos
-  anadirPeerTwatch(mac);
-
-  // Enviar respuesta de vuelta
-  respuesta.ack = ackStatus;
-  respuesta.comandoEco = mensajeRecibido.comando;
-  respuesta.contadorEco = mensajeRecibido.contador;
-  respuesta.estadoLed = estadoLedActual;
-
-  if (peerTwatchAnadido) {
-    esp_err_t r = esp_now_send(macTwatch, (uint8_t *)&respuesta, sizeof(respuesta));
-    if (r != ESP_OK) {
-      Serial.printf("Error enviando ACK: %d\n", r);
+void atenderOrdenes() {
+  MsgOrden m;
+  while (xQueueReceive(ordenes, &m, 0)) {
+    if (m.seq != ultimaSeq) {  // si es un reintento, solo se vuelve a confirmar
+      ultimaSeq = m.seq;
+      if (m.luz != SIN_LUZ) {
+        luces.etapa(m.luz);
+        if (m.luz == L_FIN_A || m.luz == L_FIN_B || (m.luz >= L_1_SI && m.luz != L_PREGUNTA_3 && m.luz != L_REPETIR))
+          sonido.tocar(S_CORTO);
+      }
+      ejecutar(m.orden);
     }
+    enviarEstado();
   }
 }
+
+// ── Arranque ────────────────────────────────────────────────────────────────
 
 void setup() {
   // Lo primero: motores parados y buzzer callado
-  const uint8_t pinesMotor[] = {DER_PWM, DER_PHASE, IZQ_PWM, IZQ_PHASE};
-  for (uint8_t pin : pinesMotor) {
-    digitalWrite(pin, LOW);
-    pinMode(pin, OUTPUT);
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(PIN_PWM[i], LOW);
+    pinMode(PIN_PWM[i], OUTPUT);
+    digitalWrite(PIN_PHASE[i], LOW);
+    pinMode(PIN_PHASE[i], OUTPUT);
+    ledcSetup(i, 20000, 8);
+    ledcAttachPin(PIN_PWM[i], i);
+    ledcWrite(i, 0);
+    pinMode(PIN_HALL[i], INPUT_PULLUP);
   }
-  digitalWrite(BUZZER, HIGH);
-  pinMode(BUZZER, OUTPUT);
+  sonido.iniciar();
+  attachInterrupt(digitalPinToInterrupt(PIN_HALL[IZQ]), pulsoIzq, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_HALL[DER]), pulsoDer, RISING);
 
   Serial.begin(115200);
-  delay(500);
+  Serial.setTxTimeoutMs(0);  // sin PC conectado, imprimir no debe frenar el control
 
-  tira.begin();
-  tira.setBrightness(BRILLO);
-  tira.show();  // apaga la tira
+  memoria.begin("orugabasz", false);
+  invertidos = memoria.getUChar("invertidos", INVERTIDOS) & 3;
+  luces.iniciar();
+  luces.ajustes(true, true);
 
+  ordenes = xQueueCreate(8, sizeof(MsgOrden));
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
-
-  Serial.println();
-  Serial.println("=== orugabasz (XIAO ESP32-C3) ===");
-  Serial.print("MAC de este XIAO: ");
-  Serial.println(WiFi.macAddress());
-  Serial.println("Copia esta MAC en lilyorugabasz/main.cpp");
+  WiFi.setSleep(false);
+  esp_wifi_set_channel(CANAL, WIFI_SECOND_CHAN_NONE);
+  Serial.printf("\n=== orugabasz === MAC %s\n", WiFi.macAddress().c_str());
 
   if (esp_now_init() != ESP_OK) {
     Serial.println("Error iniciando ESP-NOW");
-    while (true) delay(1000);
+    delay(2000);
+    ESP.restart();
   }
-
-  esp_now_register_recv_cb(onDataRecv);
-  esp_now_register_send_cb(onDataSent);
-
-  Serial.println("ESP-NOW listo. Bidireccional. Esperando comandos...");
-}
-
-// La tira se actualiza aqui y no en onDataRecv, para no frenar ESP-NOW
-void actualizarTira(bool encendida) {
-  if (!encendida) {
-    tira.clear();
-    tira.show();
-    return;
-  }
-  for (int i = 0; i < NUM_LEDS; i++) {
-    tira.setPixelColor(i, tira.Color(0, 255, 0));
-    tira.show();
-    delay(PASO_MS);
-  }
-}
-
-// Sube y baja el brillo azul sin usar delay
-void efectoRespiracion() {
-  static uint32_t ultimo = 0;
-  static int brillo = 0;
-  static int paso = RESP_PASO;
-
-  if (millis() - ultimo < RESP_MS) return;
-  ultimo = millis();
-
-  brillo += paso;
-  if (brillo >= 255) {
-    brillo = 255;
-    paso = -RESP_PASO;
-  } else if (brillo <= 0) {
-    brillo = 0;
-    paso = RESP_PASO;
-  }
-
-  tira.fill(tira.Color(0, 0, brillo), RESP_PRIMERO, RESP_CANTIDAD);
-  tira.show();
+  esp_now_register_recv_cb(alRecibir);
+  esp_now_peer_info_t peer = {};
+  memcpy(peer.peer_addr, macReloj, 6);
+  if (esp_now_add_peer(&peer) != ESP_OK) Serial.println("Error anadiendo el reloj");
 }
 
 void loop() {
-  static uint8_t estadoTira = 0;
-  uint8_t estado = estadoLedActual;
-  if (estado != estadoTira) {
-    estadoTira = estado;
-    actualizarTira(estado);
+  static uint32_t ultimoAviso = 0;
+  static uint8_t estadoAvisado = 255;
+
+  atenderOrdenes();
+  actualizarMotores();
+  bool moviendo = mov.estado == R_MOVIENDO;
+  luces.actualizar(moviendo);
+  sonido.actualizar();
+
+  if (mov.estado != estadoAvisado || millis() - ultimoAviso >= (moviendo ? 200 : 500)) {
+    estadoAvisado = mov.estado;
+    ultimoAviso = millis();
+    enviarEstado();
   }
-  if (estadoTira) efectoRespiracion();
-  delay(10);
+  delay(2);
 }

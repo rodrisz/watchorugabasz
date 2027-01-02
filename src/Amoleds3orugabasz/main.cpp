@@ -14,8 +14,9 @@
  *   MindWave -> Mindneurogabasz (ESP32-WROOM-32) --ESP-NOW--> ESTE RELOJ
  *   ESTE RELOJ <--ESP-NOW--> orugabasz (XIAO ESP32-C3)
  *
- * Muestra los datos de la diadema, detecta la coherencia, lleva la sesion y
- * manda ON/OFF al robot. El dibujo esta en interfaz.cpp y lienzo.cpp.
+ * Reemplaza a 01_Maszter y a la Nextion: muestra los datos de la diadema, lleva
+ * el ejercicio de las preguntas SI/NO (ejercicio.h) y manda las ordenes al
+ * robot, que hace lo que hacia el crawler. El dibujo esta en interfaz.cpp.
  *
  * Navegacion: boton Menu, flechas o deslizar el dedo a los lados.
  */
@@ -44,23 +45,9 @@ uint8_t macPuente[6] = { 0x94, 0xB5, 0x55, 0x2B, 0xFE, 0xD4 };  // Mindneurogaba
 #define CUADRO_MS       60
 #define UMBRAL_MIN      40
 #define UMBRAL_MAX      95
-
-// ── Mensajes con orugabasz (deben coincidir con src/orugabasz) ──
-#define CMD_LED_ON  1
-#define CMD_LED_OFF 0
-#define ACK_OK      1
-
-typedef struct __attribute__((packed)) {
-  uint8_t comando;
-  uint32_t contador;
-} MensajeOruga;
-
-typedef struct __attribute__((packed)) {
-  uint8_t ack;
-  uint8_t comandoEco;
-  uint32_t contadorEco;
-  uint8_t estadoLed;
-} RespuestaOruga;
+#define ROBOT_AUSENTE_MS 2000
+#define REINTENTO_MS    80
+#define MAX_INTENTOS    8
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -76,15 +63,10 @@ bool redibujar = true;
 // Lo que dejan los avisos de ESP-NOW para que lo lea loop()
 portMUX_TYPE candado = portMUX_INITIALIZER_UNLOCKED;
 MsgMind mindNuevo;
-RespuestaOruga respuestaNueva;
-bool hayMind = false, hayRespuesta = false;
-volatile int8_t resultadoEnvio = -1;  // -1 sin novedad, 0 fallo, 1 OK
+MsgEstado estadoNuevo;
+bool hayMind = false, hayEstado = false;
 
 // ── ESP-NOW ─────────────────────────────────────────────────────────────────
-
-void alEnviar(const uint8_t *mac, esp_now_send_status_t estado) {
-  resultadoEnvio = (estado == ESP_NOW_SEND_SUCCESS) ? 1 : 0;
-}
 
 void alRecibir(const uint8_t *mac, const uint8_t *datos, int len) {
   portENTER_CRITICAL(&candado);
@@ -92,43 +74,75 @@ void alRecibir(const uint8_t *mac, const uint8_t *datos, int len) {
       datos[0] == MARCA_MIND && datos[1] == VERSION_MIND) {
     memcpy(&mindNuevo, datos, sizeof(MsgMind));
     hayMind = true;
-  } else if (len == sizeof(RespuestaOruga) && memcmp(mac, macRobot, 6) == 0) {
-    memcpy(&respuestaNueva, datos, sizeof(RespuestaOruga));
-    hayRespuesta = true;
+  } else if (len == sizeof(MsgEstado) && memcmp(mac, macRobot, 6) == 0 &&
+             datos[0] == MARCA_ESTADO && datos[1] == VERSION_ORUGA) {
+    memcpy(&estadoNuevo, datos, sizeof(MsgEstado));
+    hayEstado = true;
   }
   portEXIT_CRITICAL(&candado);
 }
 
-void textoRobot(const char *s, bool responde) {
-  strlcpy(m.robotTexto, s, sizeof(m.robotTexto));
-  m.robotResponde = responde;
-  redibujar = true;
+// ── Robot ───────────────────────────────────────────────────────────────────
+
+// Cola de ordenes: la primera se repite hasta que el robot confirma su numero
+#define MAX_COLA 8
+MsgOrden cola[MAX_COLA];
+uint8_t enCola = 0, intentos = 0;
+uint32_t ultimoIntento = 0, seqRobot = 0;
+
+bool robotMoviendo() { return m.robotEnLinea && m.robot.estado == R_MOVIENDO; }
+
+void enviarRobot(uint8_t orden, uint8_t luz) {
+  if (orden == O_PARAR) enCola = intentos = 0;  // pasa por delante de todo
+  if (enCola == MAX_COLA) return;
+  cola[enCola++] = { MARCA_ORDEN, VERSION_ORUGA, ++seqRobot, orden, luz };
 }
 
-void enviarRobot(uint8_t cmd) {
-  static uint32_t contador = 0;
-  MensajeOruga msg = { cmd, ++contador };
-  textoRobot("Enviando...", false);
-  if (esp_now_send(macRobot, (uint8_t *)&msg, sizeof(msg)) != ESP_OK)
-    textoRobot("Error al enviar", false);
+void quitarDeCola() {
+  enCola--;
+  memmove(cola, cola + 1, enCola * sizeof(MsgOrden));
+  intentos = 0;
+}
+
+void ordenManual(uint8_t orden) {
+  m.aviso = nullptr;
+  redibujar = true;
+  if (orden == O_PARAR) { enviarRobot(O_PARAR, SIN_LUZ); return; }
+  if (m.ej.activo()) m.aviso = "Detén antes el ejercicio";
+  else if (robotMoviendo()) m.aviso = "Espera a que termine";
+  else enviarRobot(orden, SIN_LUZ);
 }
 
 void atenderRobot() {
-  if (resultadoEnvio >= 0) {
-    if (resultadoEnvio == 0) textoRobot("El robot no responde", false);
-    resultadoEnvio = -1;
-  }
-  RespuestaOruga r;
+  static uint32_t ultimoEstado = 0;
+  MsgEstado e;
   bool hay;
   portENTER_CRITICAL(&candado);
-  hay = hayRespuesta;
-  hayRespuesta = false;
-  r = respuestaNueva;
+  hay = hayEstado;
+  hayEstado = false;
+  e = estadoNuevo;
   portEXIT_CRITICAL(&candado);
-  if (!hay) return;
-  m.robotOn = r.estadoLed;
-  if (r.ack != ACK_OK) textoRobot("Comando rechazado", false);
-  else textoRobot(r.estadoLed ? "Robot encendido" : "Robot apagado", true);
+  if (hay) {
+    ultimoEstado = millis();
+    if (memcmp(&e, &m.robot, sizeof(e)) != 0 || !m.robotEnLinea) redibujar = true;
+    m.robot = e;
+    m.robotEnLinea = true;
+    if (enCola && e.eco == cola[0].seq) quitarDeCola();
+  } else if (m.robotEnLinea && millis() - ultimoEstado > ROBOT_AUSENTE_MS) {
+    m.robotEnLinea = false;
+    redibujar = true;
+  }
+
+  if (!enCola || (intentos && millis() - ultimoIntento < REINTENTO_MS)) return;
+  if (intentos == MAX_INTENTOS) {
+    if (cola[0].orden != O_NADA) m.aviso = "El robot no responde";
+    redibujar = true;
+    quitarDeCola();
+    return;
+  }
+  intentos++;
+  ultimoIntento = millis();
+  esp_now_send(macRobot, (uint8_t *)&cola[0], sizeof(MsgOrden));
 }
 
 // ── Datos de la diadema ─────────────────────────────────────────────────────
@@ -169,6 +183,7 @@ void nuevaMuestra() {
   }
   if (m.enlace != E_LISTO) return;
 
+  m.ej.muestra(m.mind.meditacion, millis());
   agregarHistoria();
   bool antes = m.coherencia;
   m.coherencia = m.mind.atencion >= m.umbral && m.mind.meditacion >= m.umbral;
@@ -212,6 +227,45 @@ void atenderDiadema() {
   if (hay && m.mind.muestra != ultimaMuestra) {
     ultimaMuestra = m.mind.muestra;
     if (ultimaMuestra) nuevaMuestra();
+    redibujar = true;
+  }
+}
+
+// ── Ejercicio (Maszter) ─────────────────────────────────────────────────────
+
+void alternarEjercicio() {
+  m.aviso = nullptr;
+  if (m.ej.activo()) m.ej.detener();
+  else m.ej.iniciar(millis());
+}
+
+void borrarResultados() {
+  if (m.ej.activo()) return;
+  uint8_t muestras = m.ej.muestras;
+  m.ej = Ejercicio();
+  m.ej.muestras = muestras;
+}
+
+void atenderEjercicio() {
+  Fase antes = m.ej.fase;
+  uint32_t seg = (m.ej.restanteMs + 999) / 1000;
+  m.ej.paso(!robotMoviendo(), millis());
+  if (m.ej.luz != SIN_LUZ) {
+    if (m.robotEnLinea) enviarRobot(O_NADA, m.ej.luz);
+    m.ej.luz = SIN_LUZ;
+  }
+  if (m.ej.orden != O_NADA) {
+    enviarRobot(m.ej.orden, SIN_LUZ);
+    m.ej.orden = O_NADA;
+  }
+  if (m.ej.fase != antes) {
+    redibujar = true;
+    if (antes == EJ_RESULTADO)
+      Serial.printf("PREGUNTA %u: A=%.1f (SD %.1f) B=%.1f (SD %.1f) %s\n", m.ej.pregunta, m.ej.a.media,
+                    m.ej.a.desviacion(), m.ej.b.media, m.ej.b.desviacion(),
+                    m.ej.respuestas[m.ej.pregunta] == RESP_SI ? "SI" : "NO");
+    if (m.ej.fase == EJ_FIN) Serial.printf("ORDEN %u: %s\n", m.ej.ultimaOrden, nombreOrden(m.ej.ultimaOrden));
+  } else if (m.pantalla == P_EJERCICIO && (m.ej.restanteMs + 999) / 1000 != seg) {
     redibujar = true;
   }
 }
@@ -324,13 +378,16 @@ void ajustar(uint8_t &valor, int paso, int minimo, int maximo, const char *clave
 
 void ejecutar(Accion a) {
   if (a >= A_IR && a < A_IR + NUM_PAGINAS) { irA(a - A_IR); return; }
+  if (a >= A_ORDEN) { ordenManual(a - A_ORDEN); return; }
   switch (a) {
     case A_MENU:         irA(P_MENU); break;
     case A_ANTERIOR:     cambiarPagina(-1); break;
     case A_SIGUIENTE:    cambiarPagina(1); break;
     case A_SESION:       alternarSesion(); break;
-    case A_ROBOT_ON:     enviarRobot(CMD_LED_ON); break;
-    case A_ROBOT_OFF:    enviarRobot(CMD_LED_OFF); break;
+    case A_EJERCICIO:    alternarEjercicio(); break;
+    case A_BORRAR:       borrarResultados(); break;
+    case A_MUESTRAS_MENOS: ajustar(m.ej.muestras, -1, MUESTRAS_MIN, MUESTRAS_MAX, "muestras"); break;
+    case A_MUESTRAS_MAS:   ajustar(m.ej.muestras, 1, MUESTRAS_MIN, MUESTRAS_MAX, "muestras"); break;
     case A_UMBRAL_MENOS: ajustar(m.umbral, -5, UMBRAL_MIN, UMBRAL_MAX, "umbral"); break;
     case A_UMBRAL_MAS:   ajustar(m.umbral, 5, UMBRAL_MIN, UMBRAL_MAX, "umbral"); break;
     case A_BRILLO_MENOS: ajustar(m.brillo, -10, 20, 100, "brillo"); ponerBrillo(m.brillo); break;
@@ -354,6 +411,10 @@ void atenderTactil() {
       x0 = x; y0 = y;
       ignorar = atenuada;  // el primer toque solo devuelve el brillo
       if (atenuada) { atenuada = false; ponerBrillo(m.brillo); }
+      if (tocar(m, x, y) == A_ORDEN + O_PARAR) {  // Parar no espera a soltar el dedo
+        ordenManual(O_PARAR);
+        ignorar = true;
+      }
       if (!ignorar) { m.dedoX = x; m.dedoY = y; redibujar = true; }
     }
     x1 = x; y1 = y;
@@ -371,6 +432,7 @@ void atenderTactil() {
     else if (abs(dx) <= 30 && abs(dy) <= 30) ejecutar(tocar(m, x0, y0));
   }
 
+  if (m.ej.activo() || robotMoviendo()) ultimoToque = millis();  // no atenuar en uso
   if (!atenuada && millis() - ultimoToque > ATENUAR_MS && m.brillo > BRILLO_TENUE) {
     atenuada = true;
     ponerBrillo(BRILLO_TENUE);
@@ -392,6 +454,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println("\n=== Amoleds3orugabasz (reloj AMOLED) ===");
+  seqRobot = esp_random();  // para que el robot no confunda ordenes de antes de reiniciar
 
   if (!gfx->begin()) Serial.println("Error iniciando la pantalla");
   iniciarTactil();
@@ -402,13 +465,13 @@ void setup() {
   memoria.begin("mindreloj", false);
   m.umbral = constrain(memoria.getUChar("umbral", 60), UMBRAL_MIN, UMBRAL_MAX);
   m.brillo = constrain(memoria.getUChar("brillo", 80), 20, 100);
+  m.ej.muestras = constrain(memoria.getUChar("muestras", 7), MUESTRAS_MIN, MUESTRAS_MAX);
   m.pantalla = P_MENTE;
   m.enlace = E_SIN_PUENTE;
   m.mind.malaSenal = 200;
   m.mind.bateria = BATERIA_SIN_DATO;
   m.bateria = -1;
   m.dedoX = -1;
-  textoRobot("Toca para enviar la orden", false);
   ponerBrillo(m.brillo);
 
   WiFi.mode(WIFI_STA);
@@ -419,7 +482,6 @@ void setup() {
   Serial.println(WiFi.macAddress());
 
   if (esp_now_init() != ESP_OK) detener("Error ESP-NOW");
-  esp_now_register_send_cb(alEnviar);
   esp_now_register_recv_cb(alRecibir);
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, macRobot, 6);
@@ -433,6 +495,7 @@ void loop() {
   atenderTactil();
   atenderDiadema();
   atenderRobot();
+  atenderEjercicio();
   actualizarSesion();
   leerBateria();
 
@@ -450,8 +513,8 @@ void loop() {
 
   if (millis() - ultimoInforme >= 2000) {
     ultimoInforme = millis();
-    Serial.printf("enlace=%u senal=%u ATT=%u MED=%u seq=%lu bat=%d\n", m.enlace, m.mind.malaSenal,
-                  m.mind.atencion, m.mind.meditacion, (unsigned long)m.mind.seq, m.bateria);
+    Serial.printf("enlace=%u senal=%u ATT=%u MED=%u seq=%lu bat=%d robot=%d\n", m.enlace, m.mind.malaSenal,
+                  m.mind.atencion, m.mind.meditacion, (unsigned long)m.mind.seq, m.bateria, m.robotEnLinea ? m.robot.estado : -1);
   }
   delay(10);
 }
